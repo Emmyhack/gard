@@ -7,7 +7,7 @@
 
 use crate::checks::{build_finding, CheckModule};
 use crate::error::Result;
-use crate::types::{Finding, Platform, Severity};
+use crate::types::{Finding, Platform, Policy, Severity};
 use serde_json::json;
 use sysinfo::System;
 
@@ -62,7 +62,7 @@ impl CheckModule for ClipboardMonitorCheck {
         on a hardware wallet display before signing."
     }
 
-    fn run(&self) -> Result<Vec<Finding>> {
+    fn run(&self, _policy: &Policy) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         let mut system = System::new();
         system.refresh_processes();
@@ -111,6 +111,6 @@ mod tests {
     #[test]
     fn test_run_does_not_error() {
         let check = ClipboardMonitorCheck;
-        assert!(check.run().is_ok());
+        assert!(check.run(&Policy::default()).is_ok());
     }
 }

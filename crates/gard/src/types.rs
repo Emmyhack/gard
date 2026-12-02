@@ -150,6 +150,24 @@ pub struct ReportMetadata {
     #[serde(default)]
     pub active_suppressions: Vec<Suppression>,
 
+    /// Hash of the enforcement-relevant policy the scan ran under
+    /// (see `config::policy_hash`). Optional fields below are omitted when
+    /// empty so reports signed by v0.2 keep their exact serialization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_hash: Option<String>,
+
+    /// Check ids that actually ran
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks_executed: Vec<String>,
+
+    /// Check ids that policy set to `silent` and therefore did not run
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks_silenced: Vec<String>,
+
+    /// Signature scheme (`ed25519-canonical-v2`); absent on v0.2 reports
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_scheme: Option<String>,
+
     /// Whether report was signed
     pub signed: bool,
 
@@ -336,6 +354,10 @@ pub struct SolanaPolicy {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NoncePolicy {
     pub expected_authority: Option<String>,
+
+    /// Durable nonce account addresses whose on-chain authority is verified
+    #[serde(default)]
+    pub accounts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

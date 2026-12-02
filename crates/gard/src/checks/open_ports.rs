@@ -6,7 +6,7 @@
 
 use crate::checks::{build_finding, CheckModule};
 use crate::error::Result;
-use crate::types::{Finding, Platform, Severity};
+use crate::types::{Finding, Platform, Policy, Severity};
 use serde_json::json;
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
@@ -57,7 +57,7 @@ impl CheckModule for OpenPortsCheck {
         as a policy suppression."
     }
 
-    fn run(&self) -> Result<Vec<Finding>> {
+    fn run(&self, _policy: &Policy) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
 
         for &(port, service, blocking) in REMOTE_ACCESS_PORTS {

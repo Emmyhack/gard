@@ -45,6 +45,8 @@ fn show() -> Result<i32> {
     let rendered = toml::to_string_pretty(&policy)
         .map_err(|e| GardError::PolicyValidationError(e.to_string()))?;
     println!("{}", rendered);
+    // Co-signers' attestations must carry this hash to pass 'gard verify'
+    println!("# policy_hash = {}", config::policy_hash(&policy));
     Ok(0)
 }
 
@@ -109,6 +111,7 @@ const SETTABLE_KEYS: &[&str] = &[
     "fleet.dir",
     "fleet.max_age_hours",
     "nonce.expected_authority",
+    "nonce.accounts",
     "solana.trusted_rpc_endpoints",
     "solana.self_hosted_rpc_required",
 ];
@@ -136,7 +139,19 @@ fn set_value(key: &str, value: &str) -> Result<i32> {
 
     match key {
         "hardware_wallet.required" => policy.hardware_wallet.required = as_bool(value)?,
-        "hardware_wallet.minimum_type" => policy.hardware_wallet.minimum_type = non_empty(value),
+        "hardware_wallet.minimum_type" => {
+            let kind = non_empty(value).map(|v| v.to_lowercase());
+            if let Some(ref k) = kind {
+                if !crate::checks::hardware_wallet::KNOWN_TYPES.contains(&k.as_str()) {
+                    return Err(GardError::PolicyValidationError(format!(
+                        "Unknown hardware wallet type '{}' (expected one of: {})",
+                        k,
+                        crate::checks::hardware_wallet::KNOWN_TYPES.join(", ")
+                    )));
+                }
+            }
+            policy.hardware_wallet.minimum_type = kind
+        },
         "fleet.dir" => policy.fleet.dir = non_empty(value),
         "fleet.max_age_hours" => {
             policy.fleet.max_age_hours = Some(value.trim().parse().map_err(|_| {
@@ -147,6 +162,14 @@ fn set_value(key: &str, value: &str) -> Result<i32> {
             })?)
         },
         "nonce.expected_authority" => policy.nonce.expected_authority = non_empty(value),
+        "nonce.accounts" => {
+            policy.nonce.accounts = value
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        },
         "solana.trusted_rpc_endpoints" => {
             policy.solana.trusted_rpc_endpoints = value
                 .split(',')

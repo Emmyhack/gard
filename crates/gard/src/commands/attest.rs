@@ -18,17 +18,20 @@ pub async fn execute(cmd: AttestCommand) -> Result<i32> {
     let policy = config::load_policy(None)?;
     let report = super::scan::run_scan(&policy, &HashSet::new(), &HashSet::new())?;
 
-    let blocking_check_ids: Vec<String> = {
-        let mut ids: Vec<String> = report
-            .findings
-            .iter()
-            .filter(|f| f.blocking)
-            .map(|f| f.check_id.clone())
-            .collect();
-        ids.sort();
-        ids.dedup();
-        ids
-    };
+    let signer_name = cmd.signer.clone().unwrap_or_else(|| {
+        std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "unknown".to_string())
+    });
+
+    let mut attestation = Attestation::from_report(
+        cmd.ceremony.clone(),
+        signer_name,
+        &report,
+        cmd.valid_for.max(1),
+        cmd.tx.clone(),
+    );
+    let blocking_check_ids = attestation.blocking_check_ids.clone();
 
     if !blocking_check_ids.is_empty() {
         if cmd.json {
@@ -49,19 +52,6 @@ pub async fn execute(cmd: AttestCommand) -> Result<i32> {
         return Ok(1);
     }
 
-    let signer_name = cmd.signer.unwrap_or_else(|| {
-        std::env::var("USER")
-            .or_else(|_| std::env::var("USERNAME"))
-            .unwrap_or_else(|_| "unknown".to_string())
-    });
-
-    let mut attestation = Attestation::new(
-        cmd.ceremony.clone(),
-        signer_name,
-        report.summary.clone(),
-        blocking_check_ids,
-        cmd.valid_for.max(1),
-    );
     let signer = ReportSigner::new()?;
     attestation.sign(&signer)?;
 
@@ -76,6 +66,8 @@ pub async fn execute(cmd: AttestCommand) -> Result<i32> {
             "ceremony_id": attestation.ceremony_id,
             "signer_name": attestation.signer_name,
             "expires_at": attestation.expires_at,
+            "tx_message_hash": attestation.tx_message_hash,
+            "policy_hash": attestation.policy_hash,
             "output": output_path,
         });
         println!("{}", serde_json::to_string_pretty(&payload)?);
@@ -86,12 +78,25 @@ pub async fn execute(cmd: AttestCommand) -> Result<i32> {
             attestation.ceremony_id,
             output_path
         );
+        let tx_flag = attestation
+            .tx_message_hash
+            .as_deref()
+            .map(|t| format!(" --tx {}", t))
+            .unwrap_or_default();
         println!(
-            "Valid until {} — share with co-signers; they verify with:\n  gard verify {} --ceremony {}",
+            "Valid until {} — share with co-signers; they verify with:\n  gard verify {} --ceremony {}{}",
             attestation.expires_at.format("%Y-%m-%d %H:%M:%S UTC"),
             output_path,
-            attestation.ceremony_id
+            attestation.ceremony_id,
+            tx_flag
         );
+        if !attestation.checks_silenced.is_empty() || !attestation.suppressions.is_empty() {
+            println!(
+                "{} co-signers will see silenced checks and suppressions, and reject the \
+                 attestation unless their policy matches yours.",
+                "Note:".yellow()
+            );
+        }
     }
 
     Ok(0)

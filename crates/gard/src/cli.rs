@@ -80,6 +80,11 @@ pub struct AttestCommand {
     #[arg(long, default_value = "30")]
     pub valid_for: i64,
 
+    /// Hash of the transaction message you are about to sign, as your
+    /// wallet displays it. Binds the attestation to that exact transaction.
+    #[arg(long)]
+    pub tx: Option<String>,
+
     /// Write attestation to this path (default: gard-attestation-<ceremony>.json)
     #[arg(short, long)]
     pub output: Option<String>,
@@ -101,6 +106,16 @@ pub struct VerifyCommand {
     /// Fail unless the signing key is on the trusted team roster
     #[arg(long)]
     pub require_trusted: bool,
+
+    /// Transaction message hash the attestation must be bound to (the
+    /// hash your own wallet shows for the transaction you will countersign)
+    #[arg(long)]
+    pub tx: Option<String>,
+
+    /// Policy hash the co-signer's checks must have run under. Defaults to
+    /// the hash of your own policy (see 'gard config show').
+    #[arg(long)]
+    pub policy_hash: Option<String>,
 
     /// Output in JSON format
     #[arg(long)]

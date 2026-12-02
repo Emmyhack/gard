@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Attestations (schema 2.0) record the policy hash the checks ran under, the
+  checks that ran, checks silenced by policy, and active suppressions.
+  `gard verify` rejects attestations produced under a different policy than
+  the verifier's (or `--policy-hash`), and rejects ones where a check
+  silently failed to run. Previously a signer could set checks to `silent`
+  in their own policy and still present a passing attestation.
+- `gard attest --tx` / `gard verify --tx` bind an attestation to the hash of
+  the transaction message being signed.
+- New signature scheme `ed25519-canonical-v2` for reports and attestations:
+  canonical JSON with a domain-separation prefix, verified over the JSON as
+  received. Signatures no longer depend on Gard's struct layout, newer
+  fields stay covered by the signature, and signatures can be checked with
+  OpenSSL and jq. Reports from Gard 0.1 and 0.2 still verify (0.1 reports
+  previously failed verification under 0.2).
+- `solana-durable-nonce-verify` now reads each account in `[nonce]
+  accounts` over RPC and blocks preflight when the on-chain authority
+  differs from `expected_authority`, the account is not an initialized
+  nonce account, or it cannot be read. Previously it only looked for local
+  files named "nonce", although the documentation claimed on-chain checks.
+- `hardware-wallet-verify` identifies devices by USB vendor/product id
+  instead of searching for product names, and enforces
+  `[hardware_wallet] minimum_type` (previously ignored). Keystone and
+  GridPlus name matching was removed: neither connects as a USB wallet.
+
+### Added
+- `gard config show` prints the policy hash
+- `gard config set nonce.accounts`
+- `gard fleet status` and the dashboard flag members whose reports were
+  produced under a different policy (policy drift); such members are not green
+
+### Changed
+- Checks receive the scan's policy instead of reloading the policy file
+  themselves (and silently falling back to defaults on a parse error)
+
+### Fixed
+- The README's "verify without Gard" OpenSSL recipe could not work (it
+  used SHA-256 digest verification for an Ed25519 key over the wrong bytes)
+
 ## [0.2.0] - 2026-10-09
 
 ### Added

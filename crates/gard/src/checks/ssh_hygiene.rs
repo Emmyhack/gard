@@ -6,7 +6,7 @@
 
 use crate::checks::{build_finding, CheckModule};
 use crate::error::Result;
-use crate::types::{Finding, Platform, Severity};
+use crate::types::{Finding, Platform, Policy, Severity};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -48,7 +48,7 @@ impl CheckModule for SshHygieneCheck {
         explicitly trusted hosts."
     }
 
-    fn run(&self) -> Result<Vec<Finding>> {
+    fn run(&self, _policy: &Policy) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         let Some(home) = dirs::home_dir() else {
             return Ok(findings);

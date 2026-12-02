@@ -6,7 +6,7 @@
 
 use crate::checks::{build_finding, CheckModule};
 use crate::error::Result;
-use crate::types::{Finding, Platform, Severity};
+use crate::types::{Finding, Platform, Policy, Severity};
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
@@ -57,7 +57,7 @@ impl CheckModule for BrowserExtensionsCheck {
         protocol authority keys."
     }
 
-    fn run(&self) -> Result<Vec<Finding>> {
+    fn run(&self, _policy: &Policy) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
 
         for (browser, ext_root) in self.chrome_extension_roots() {
@@ -172,6 +172,6 @@ mod tests {
     #[test]
     fn test_run_does_not_error() {
         let check = BrowserExtensionsCheck;
-        assert!(check.run().is_ok());
+        assert!(check.run(&Policy::default()).is_ok());
     }
 }

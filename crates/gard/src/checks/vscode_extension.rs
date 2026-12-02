@@ -6,7 +6,7 @@
 
 use crate::checks::{build_finding, CheckModule};
 use crate::error::Result;
-use crate::types::{Finding, Platform, Severity};
+use crate::types::{Finding, Platform, Policy, Severity};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -61,7 +61,7 @@ impl CheckModule for VscodeExtensionCheck {
         install extensions from verified publishers on signing machines."
     }
 
-    fn run(&self) -> Result<Vec<Finding>> {
+    fn run(&self, _policy: &Policy) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
 
         for ext_dir in self.extension_dirs() {

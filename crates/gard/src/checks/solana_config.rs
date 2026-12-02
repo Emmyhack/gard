@@ -6,7 +6,7 @@
 
 use crate::checks::{build_finding, CheckModule};
 use crate::error::Result;
-use crate::types::{Finding, Platform, Severity};
+use crate::types::{Finding, Platform, Policy, Severity};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ impl CheckModule for SolanaConfigCheck {
         at a trusted RPC endpoint (solana config set --url)."
     }
 
-    fn run(&self) -> Result<Vec<Finding>> {
+    fn run(&self, policy: &Policy) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         let Some(home) = dirs::home_dir() else {
             return Ok(findings);
@@ -72,7 +72,6 @@ impl CheckModule for SolanaConfigCheck {
         }
 
         if let Some(ref url) = rpc_url {
-            let policy = crate::config::load_policy(None).unwrap_or_default();
             findings.extend(self.audit_rpc_url(
                 url,
                 &config_path,

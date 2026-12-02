@@ -4,7 +4,7 @@
 
 use super::CheckModule;
 use crate::error::Result;
-use crate::types::{Finding, Platform};
+use crate::types::{Finding, Platform, Policy};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -62,11 +62,11 @@ impl CheckRegistry {
     }
 
     /// Run all checks
-    pub fn run_all(&self) -> Result<Vec<Finding>> {
+    pub fn run_all(&self, policy: &Policy) -> Result<Vec<Finding>> {
         let mut all_findings = Vec::new();
 
         for check in self.all() {
-            match check.run() {
+            match check.run(policy) {
                 Ok(findings) => all_findings.extend(findings),
                 Err(e) => {
                     tracing::warn!(check_id = check.id(), error = ?e, "Check failed");
@@ -78,7 +78,7 @@ impl CheckRegistry {
     }
 
     /// Run checks matching a filter
-    pub fn run_matching<F>(&self, predicate: F) -> Result<Vec<Finding>>
+    pub fn run_matching<F>(&self, policy: &Policy, predicate: F) -> Result<Vec<Finding>>
     where
         F: Fn(&dyn CheckModule) -> bool,
     {
@@ -86,7 +86,7 @@ impl CheckRegistry {
 
         for check in self.all() {
             if predicate(check.as_ref()) {
-                match check.run() {
+                match check.run(policy) {
                     Ok(findings) => all_findings.extend(findings),
                     Err(e) => {
                         tracing::warn!(check_id = check.id(), error = ?e, "Check failed");

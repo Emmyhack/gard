@@ -10,7 +10,7 @@
 use crate::cli::FleetSubcommand;
 use crate::config;
 use crate::error::{GardError, Result};
-use crate::report::{verify_report, ReportSigner};
+use crate::report::{verify_report_json, ReportSigner};
 use crate::types::{Policy, Report};
 use colored::Colorize;
 use std::collections::HashSet;
@@ -244,10 +244,19 @@ struct MemberStatus {
     high: usize,
     total_findings: usize,
     preflight_passing: bool,
+    policy_drift: bool,
+    checks_silenced: Vec<String>,
     suppressions: Vec<SuppressionStatus>,
     new_check_ids: Vec<String>,
     resolved_check_ids: Vec<String>,
     checks: Vec<CheckCell>,
+}
+
+impl MemberStatus {
+    /// Signed, passing, fresh, and scanned under the fleet's policy
+    fn is_green(&self) -> bool {
+        self.signature_valid && self.preflight_passing && !self.stale && !self.policy_drift
+    }
 }
 
 fn status(
@@ -278,9 +287,7 @@ fn status(
         return Ok(1);
     }
 
-    let all_green = members
-        .iter()
-        .all(|m| m.signature_valid && m.preflight_passing && !m.stale);
+    let all_green = members.iter().all(MemberStatus::is_green);
 
     if json {
         let payload = serde_json::json!({
@@ -292,6 +299,19 @@ fn status(
         println!("{}", serde_json::to_string_pretty(&payload)?);
     } else {
         print_table(&members, max_age);
+        for m in members.iter().filter(|m| m.policy_drift) {
+            let silenced = if m.checks_silenced.is_empty() {
+                String::new()
+            } else {
+                format!(" (silenced: {})", m.checks_silenced.join(", "))
+            };
+            println!(
+                "{} {} scanned under a different policy than this fleet's{}",
+                "POLICY DRIFT:".yellow().bold(),
+                m.member,
+                silenced
+            );
+        }
         if all_green {
             println!(
                 "\n{}",
@@ -312,6 +332,7 @@ fn status(
 
 /// Read and evaluate every member report in the fleet directory
 fn collect_members(policy: &Policy, fleet_dir: &Path, max_age: i64) -> Result<Vec<MemberStatus>> {
+    let ctx = FleetContext::new(policy, max_age);
     let mut members = Vec::new();
     let mut entries: Vec<PathBuf> = fs::read_dir(fleet_dir)?
         .flatten()
@@ -329,12 +350,15 @@ fn collect_members(policy: &Policy, fleet_dir: &Path, max_age: i64) -> Result<Ve
             continue;
         };
         let previous = load_previous(fleet_dir, &path);
+        // Verify the JSON as stored, so fields unknown to this version are
+        // still covered by the signature
+        let signature_valid = verify_report_json(&content).unwrap_or(false);
         members.push(evaluate_member(
             &path,
             &report,
+            signature_valid,
             previous.as_ref(),
-            policy,
-            max_age,
+            &ctx,
         ));
     }
 
@@ -656,10 +680,8 @@ fn respond(
             }
             match collect_members(policy, fleet_dir, max_age) {
                 Ok(members) => {
-                    let all_green = !members.is_empty()
-                        && members
-                            .iter()
-                            .all(|m| m.signature_valid && m.preflight_passing && !m.stale);
+                    let all_green =
+                        !members.is_empty() && members.iter().all(MemberStatus::is_green);
                     let payload = serde_json::json!({
                         "generated_at": chrono::Utc::now(),
                         "max_age_hours": max_age,
@@ -704,7 +726,7 @@ fn handle_submission(body: &str, policy: &Policy, fleet_dir: &Path) -> String {
         return reject("400 Bad Request", "body is not a valid gard report");
     };
 
-    if !verify_report(&report).unwrap_or(false) {
+    if !verify_report_json(body).unwrap_or(false) {
         return reject("403 Forbidden", "report signature is missing or invalid");
     }
 
@@ -766,10 +788,7 @@ fn http_response(status: &str, content_type: &str, body: &str) -> String {
 
 /// Render the fleet view into the self-contained HTML template
 fn render_dashboard(members: &[MemberStatus], max_age: i64) -> String {
-    let all_green = !members.is_empty()
-        && members
-            .iter()
-            .all(|m| m.signature_valid && m.preflight_passing && !m.stale);
+    let all_green = !members.is_empty() && members.iter().all(MemberStatus::is_green);
 
     let payload = serde_json::json!({
         "generated_at": chrono::Utc::now(),
@@ -792,14 +811,40 @@ fn load_previous(fleet_dir: &Path, current: &Path) -> Option<Report> {
     serde_json::from_str(&content).ok()
 }
 
+/// Fleet-wide inputs for evaluating each member
+struct FleetContext<'a> {
+    policy: &'a Policy,
+    /// Hash of `policy`, computed once per fleet evaluation
+    policy_hash: String,
+    max_age: i64,
+}
+
+impl<'a> FleetContext<'a> {
+    fn new(policy: &'a Policy, max_age: i64) -> Self {
+        FleetContext {
+            policy,
+            policy_hash: config::policy_hash(policy),
+            max_age,
+        }
+    }
+}
+
 fn evaluate_member(
     path: &Path,
     report: &Report,
+    signature_valid: bool,
     previous: Option<&Report>,
-    policy: &Policy,
-    max_age: i64,
+    ctx: &FleetContext,
 ) -> MemberStatus {
-    let signature_valid = verify_report(report).unwrap_or(false);
+    let (policy, max_age) = (ctx.policy, ctx.max_age);
+    // A member whose scan ran under a different enforcement policy (checks
+    // silenced, extra suppressions) is not comparable to the rest of the
+    // fleet. Reports from Gard 0.2 carry no hash and cannot be compared.
+    let policy_drift = report
+        .metadata
+        .policy_hash
+        .as_deref()
+        .is_some_and(|h| h != ctx.policy_hash);
 
     let trusted = report.metadata.public_key.as_ref().and_then(|pk| {
         let pk_hex = pk.strip_prefix("ed25519 ").unwrap_or(pk);
@@ -873,6 +918,8 @@ fn evaluate_member(
         high: report.summary.high,
         total_findings: report.summary.total_findings,
         preflight_passing: report.summary.preflight_passing,
+        policy_drift,
+        checks_silenced: report.metadata.checks_silenced.clone(),
         suppressions,
         new_check_ids,
         resolved_check_ids,
@@ -1025,6 +1072,10 @@ mod tests {
                 platform_version: "v".to_string(),
                 scan_duration_ms: 1,
                 active_suppressions: Vec::new(),
+                policy_hash: None,
+                checks_executed: Vec::new(),
+                checks_silenced: Vec::new(),
+                signature_scheme: None,
                 signed: false,
                 signature: None,
                 public_key: None,
@@ -1053,9 +1104,9 @@ mod tests {
         let member = evaluate_member(
             Path::new("/tmp/u@h.json"),
             &report,
+            false,
             None,
-            &crate::types::Policy::default(),
-            24,
+            &FleetContext::new(&crate::types::Policy::default(), 24),
         );
         let html = render_dashboard(&[member], 24);
         assert!(html.contains("ssh-key-hygiene") || html.contains("\"member\""));

@@ -705,11 +705,8 @@ Algorithm: Ed25519
 Signed: Yes
 Verification: gard report --verify
 
-Report verification can be done without Gard installed by extracting the 
-public key and using standard tools:
-
-openssl pkey -pubin -text -noout -in public_key.pem | grep -A 4 "pub:"
-echo -n "<report_json>" | openssl dgst -sha256 -verify public_key.pem -signature <(echo "<signature>" | xxd -r -p)
+Report verification can be done without Gard installed with OpenSSL 3+ and
+jq; see "Report Verification" in the README for the exact commands.
 ```
 
 ---
@@ -718,9 +715,11 @@ echo -n "<report_json>" | openssl dgst -sha256 -verify public_key.pem -signature
 
 - Ed25519 keypair generated on first scan and stored at `~/.gard/keys/ed25519`
 - Public key exported to `~/.gard/keys/ed25519.pub` as `ed25519 <hex>`
-- Report signature: Ed25519 signature of JSON report (deterministic serialization)
-- Signature appended to report as `signature` and `public_key` fields
-- Verification independent of Gard: signature validation via OpenSSL or other standard tools
+- Signature scheme `ed25519-canonical-v2`: Ed25519 over the prefix `gard-report-v2\n` followed by the report's canonical JSON (keys sorted, compact) with `metadata.signature` removed; attestations use the prefix `gard-attestation-v2\n`
+- The public key, `signed`, and `signature_scheme` fields are inside the signed bytes; only the signature itself is excluded
+- Verification runs over the JSON as received, so fields added by newer Gard versions stay covered by the signature
+- Reports from Gard 0.1/0.2 (no `signature_scheme`) are verified with their original serialization
+- Verification independent of Gard: OpenSSL 3+ and jq (see README)
 - Signature verification document included in plaintext report output
 
 ---

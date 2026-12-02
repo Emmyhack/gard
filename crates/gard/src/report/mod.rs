@@ -1,9 +1,11 @@
 //! Report signing and verification using Ed25519
 
-use crate::error::Result;
+use crate::canonical;
+use crate::error::{GardError, Result};
 use crate::types::Report;
 use ed25519_dalek::{Signer, SigningKey};
 use rand::Rng;
+use serde_json::Value;
 use std::fs;
 use zeroize::Zeroize;
 
@@ -110,19 +112,21 @@ impl ReportSigner {
         }
     }
 
-    /// Sign a report
+    /// Sign a report with scheme `ed25519-canonical-v2`.
+    ///
+    /// The public key, `signed = true`, and the scheme name are set first
+    /// so they are covered by the signature; only `metadata.signature`
+    /// itself is excluded.
     pub fn sign_report(&self, report: &mut Report) -> Result<()> {
-        let report_json =
-            serde_json::to_string(&report).map_err(crate::error::GardError::JsonError)?;
-
-        let signature = self.signing_key.sign(report_json.as_bytes());
-        let verifying_key = self.signing_key.verifying_key();
-
-        report.metadata.signature = Some(hex::encode(signature.to_bytes()));
-        report.metadata.public_key =
-            Some(format!("ed25519 {}", hex::encode(verifying_key.as_bytes())));
+        report.metadata.signature = None;
+        report.metadata.public_key = Some(format!("ed25519 {}", self.public_key_hex()));
         report.metadata.signed = true;
+        report.metadata.signature_scheme = Some(canonical::SCHEME_V2.to_string());
 
+        let value = serde_json::to_value(&*report).map_err(GardError::JsonError)?;
+        let payload = canonical::signing_payload(canonical::REPORT_DOMAIN, &value);
+        let signature = self.signing_key.sign(&payload);
+        report.metadata.signature = Some(hex::encode(signature.to_bytes()));
         Ok(())
     }
 
@@ -133,58 +137,78 @@ impl ReportSigner {
     }
 }
 
-/// Verify a signed report's Ed25519 signature.
-///
-/// The signature covers the report serialized before signing metadata was
-/// attached (signed=false, no signature/public_key), so verification
-/// reconstructs that canonical form.
+/// Verify a report held in memory. Prefer [`verify_report_json`] when the
+/// original JSON is available: it also covers fields this version of Gard
+/// does not know about.
 pub fn verify_report(report: &Report) -> Result<bool> {
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let value = serde_json::to_value(report).map_err(GardError::JsonError)?;
+    verify_report_value(&value)
+}
 
-    if !report.metadata.signed {
+/// Verify a report from its JSON text as received
+pub fn verify_report_json(content: &str) -> Result<bool> {
+    let value: Value = serde_json::from_str(content).map_err(GardError::JsonError)?;
+    verify_report_value(&value)
+}
+
+/// Verify a report's Ed25519 signature over its JSON value.
+///
+/// - `ed25519-canonical-v2`: signature over `REPORT_DOMAIN || canonical
+///   JSON of the report without metadata.signature`.
+/// - No scheme (reports signed by Gard 0.2): signature over the report
+///   struct serialized by serde with signed=false and no signature or key.
+/// - Any other scheme is rejected.
+pub fn verify_report_value(value: &Value) -> Result<bool> {
+    let metadata = value.get("metadata");
+    let field = |name: &str| metadata.and_then(|m| m.get(name)).and_then(Value::as_str);
+
+    if metadata
+        .and_then(|m| m.get("signed"))
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
         return Ok(false);
     }
+    let (Some(signature), Some(public_key)) = (field("signature"), field("public_key")) else {
+        return Ok(false);
+    };
 
-    let signature_hex = report
-        .metadata
-        .signature
-        .as_ref()
-        .ok_or(crate::error::GardError::SignatureVerificationFailed)?;
-
-    let public_key_field = report
-        .metadata
-        .public_key
-        .as_ref()
-        .ok_or(crate::error::GardError::SignatureVerificationFailed)?;
-
-    // Public key is stored as "ed25519 <hex>"
-    let public_key_hex = public_key_field
-        .strip_prefix("ed25519 ")
-        .unwrap_or(public_key_field);
-
-    let public_key_bytes: [u8; 32] = hex::decode(public_key_hex)
-        .map_err(|_| crate::error::GardError::SignatureVerificationFailed)?
-        .try_into()
-        .map_err(|_| crate::error::GardError::SignatureVerificationFailed)?;
-    let verifying_key = VerifyingKey::from_bytes(&public_key_bytes)
-        .map_err(|_| crate::error::GardError::SignatureVerificationFailed)?;
-
-    let signature_bytes: [u8; 64] = hex::decode(signature_hex)
-        .map_err(|_| crate::error::GardError::SignatureVerificationFailed)?
-        .try_into()
-        .map_err(|_| crate::error::GardError::SignatureVerificationFailed)?;
-    let signature = Signature::from_bytes(&signature_bytes);
-
-    // Reconstruct the report as it was when signed
-    let mut unsigned = report.clone();
-    unsigned.metadata.signature = None;
-    unsigned.metadata.public_key = None;
-    unsigned.metadata.signed = false;
-    let canonical = serde_json::to_string(&unsigned).map_err(crate::error::GardError::JsonError)?;
-
-    Ok(verifying_key
-        .verify(canonical.as_bytes(), &signature)
-        .is_ok())
+    match field("signature_scheme") {
+        Some(canonical::SCHEME_V2) => {
+            let mut unsigned = value.clone();
+            if let Some(m) = unsigned.get_mut("metadata").and_then(Value::as_object_mut) {
+                m.remove("signature");
+            }
+            let payload = canonical::signing_payload(canonical::REPORT_DOMAIN, &unsigned);
+            Ok(canonical::verify_ed25519(public_key, signature, &payload))
+        },
+        None => {
+            // Legacy reports: reconstruct the struct serialization
+            let Ok(mut unsigned) = serde_json::from_value::<Report>(value.clone()) else {
+                return Ok(false);
+            };
+            unsigned.metadata.signature = None;
+            unsigned.metadata.public_key = None;
+            unsigned.metadata.signed = false;
+            let legacy = serde_json::to_string(&unsigned).map_err(GardError::JsonError)?;
+            if canonical::verify_ed25519(public_key, signature, legacy.as_bytes()) {
+                return Ok(true);
+            }
+            // Gard 0.1 predates `active_suppressions`; its serialization
+            // omits the field that 0.2 always emits (empty for 0.1 reports)
+            let field_absent = metadata.is_some_and(|m| m.get("active_suppressions").is_none());
+            if field_absent {
+                let v01 = legacy.replacen(r#","active_suppressions":[],"#, ",", 1);
+                return Ok(canonical::verify_ed25519(
+                    public_key,
+                    signature,
+                    v01.as_bytes(),
+                ));
+            }
+            Ok(false)
+        },
+        Some(_) => Ok(false),
+    }
 }
 
 #[cfg(test)]
@@ -204,6 +228,10 @@ mod tests {
                 platform_version: "test".to_string(),
                 scan_duration_ms: 1,
                 active_suppressions: Vec::new(),
+                policy_hash: None,
+                checks_executed: Vec::new(),
+                checks_silenced: Vec::new(),
+                signature_scheme: None,
                 signed: false,
                 signature: None,
                 public_key: None,
@@ -247,5 +275,116 @@ mod tests {
     fn test_unsigned_report_fails_verification() {
         let report = test_report();
         assert!(!verify_report(&report).expect("verification runs"));
+    }
+
+    fn test_signer() -> ReportSigner {
+        let mut rng = rand::thread_rng();
+        let seed: [u8; 32] = rand::Rng::gen(&mut rng);
+        ReportSigner {
+            signing_key: SigningKey::from_bytes(&seed),
+        }
+    }
+
+    #[test]
+    fn test_legacy_v02_signature_still_verifies() {
+        // Reproduce how Gard 0.2 signed: serde struct serialization of the
+        // unsigned report, then attach signature fields
+        let signer = test_signer();
+        let mut report = test_report();
+        let legacy = serde_json::to_string(&report).unwrap();
+        let signature = signer.signing_key.sign(legacy.as_bytes());
+        report.metadata.signature = Some(hex::encode(signature.to_bytes()));
+        report.metadata.public_key = Some(format!("ed25519 {}", signer.public_key_hex()));
+        report.metadata.signed = true;
+
+        let json = serde_json::to_string_pretty(&report).unwrap();
+        assert!(!json.contains("signature_scheme"));
+        assert!(verify_report_json(&json).unwrap());
+    }
+
+    #[test]
+    fn test_legacy_v01_signature_still_verifies() {
+        // Gard 0.1 reports have no active_suppressions field at all
+        let signer = test_signer();
+        let report = test_report();
+        let v01 = serde_json::to_string(&report).unwrap().replacen(
+            r#","active_suppressions":[],"#,
+            ",",
+            1,
+        );
+        assert!(!v01.contains("active_suppressions"));
+        let signature = signer.signing_key.sign(v01.as_bytes());
+
+        let mut value: Value = serde_json::from_str(&v01).unwrap();
+        value["metadata"]["signed"] = serde_json::json!(true);
+        value["metadata"]["signature"] = serde_json::json!(hex::encode(signature.to_bytes()));
+        value["metadata"]["public_key"] =
+            serde_json::json!(format!("ed25519 {}", signer.public_key_hex()));
+        assert!(verify_report_value(&value).unwrap());
+
+        // The fallback does not accept a tampered 0.1 report
+        value["metadata"]["hostname"] = serde_json::json!("attacker-host");
+        assert!(!verify_report_value(&value).unwrap());
+    }
+
+    #[test]
+    fn test_unknown_future_fields_are_covered_by_signature() {
+        let signer = test_signer();
+        let mut report = test_report();
+        signer.sign_report(&mut report).unwrap();
+
+        // Adding a field after signing must break verification, even though
+        // this version of Gard does not know the field
+        let mut value = serde_json::to_value(&report).unwrap();
+        value["metadata"]["future_field"] = serde_json::json!("injected");
+        assert!(!verify_report_value(&value).unwrap());
+
+        // A field present at signing time (as a newer Gard would produce)
+        // verifies from the raw JSON
+        let mut value = serde_json::to_value(&report).unwrap();
+        value["metadata"]["future_field"] = serde_json::json!("present");
+        value["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("signature");
+        let payload = canonical::signing_payload(canonical::REPORT_DOMAIN, &value);
+        value["metadata"]["signature"] =
+            serde_json::json!(hex::encode(signer.signing_key.sign(&payload).to_bytes()));
+        assert!(verify_report_value(&value).unwrap());
+    }
+
+    #[test]
+    fn test_scheme_downgrade_rejected() {
+        let signer = test_signer();
+        let mut report = test_report();
+        signer.sign_report(&mut report).unwrap();
+        let mut value = serde_json::to_value(&report).unwrap();
+        value["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("signature_scheme");
+        assert!(!verify_report_value(&value).unwrap());
+
+        value["metadata"]["signature_scheme"] = serde_json::json!("none");
+        assert!(!verify_report_value(&value).unwrap());
+    }
+
+    #[test]
+    fn test_pretty_and_compact_json_both_verify() {
+        let signer = test_signer();
+        let mut report = test_report();
+        signer.sign_report(&mut report).unwrap();
+        assert!(verify_report_json(&serde_json::to_string_pretty(&report).unwrap()).unwrap());
+        assert!(verify_report_json(&serde_json::to_string(&report).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn test_policy_metadata_is_signed() {
+        let signer = test_signer();
+        let mut report = test_report();
+        report.metadata.checks_silenced = vec!["clipboard-monitor-detection".to_string()];
+        signer.sign_report(&mut report).unwrap();
+        report.metadata.checks_silenced.clear();
+        assert!(!verify_report(&report).unwrap());
     }
 }

@@ -19,7 +19,7 @@ pub mod vscode_extension;
 pub mod vscode_workspace;
 
 use crate::error::Result;
-use crate::types::{Finding, Platform, Severity};
+use crate::types::{Finding, Platform, Policy, Severity};
 use std::fmt;
 
 /// Trait that all check modules must implement
@@ -46,7 +46,7 @@ pub trait CheckModule: Send + Sync {
     fn remediation(&self) -> &str;
 
     /// Execute the check and return findings
-    fn run(&self) -> Result<Vec<Finding>>;
+    fn run(&self, policy: &Policy) -> Result<Vec<Finding>>;
 }
 
 static FINDING_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);

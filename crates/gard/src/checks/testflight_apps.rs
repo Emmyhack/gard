@@ -8,7 +8,7 @@
 
 use crate::checks::{build_finding, CheckModule};
 use crate::error::Result;
-use crate::types::{Finding, Platform, Severity};
+use crate::types::{Finding, Platform, Policy, Severity};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ impl CheckModule for TestflightAppsCheck {
         Keep beta software on machines that never hold authority keys."
     }
 
-    fn run(&self) -> Result<Vec<Finding>> {
+    fn run(&self, _policy: &Policy) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         for dir in self.application_dirs() {
             let Ok(entries) = fs::read_dir(&dir) else {
@@ -177,6 +177,6 @@ mod tests {
 
     #[test]
     fn test_run_does_not_error() {
-        assert!(TestflightAppsCheck.run().is_ok());
+        assert!(TestflightAppsCheck.run(&Policy::default()).is_ok());
     }
 }

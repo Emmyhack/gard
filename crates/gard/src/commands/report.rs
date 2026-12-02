@@ -6,7 +6,7 @@
 use crate::cli::ReportCommand;
 use crate::error::{GardError, Result};
 use crate::output::{self, OutputFormat};
-use crate::report::{verify_report, ReportSigner};
+use crate::report::{verify_report_json, ReportSigner};
 use crate::types::{Report, Severity};
 use std::fs;
 
@@ -38,7 +38,7 @@ pub async fn execute(cmd: ReportCommand) -> Result<i32> {
         })?;
 
     if cmd.verify {
-        let valid = verify_report(&report)?;
+        let valid = verify_report_json(&content)?;
         if valid {
             println!("Signature: VALID");
         } else {

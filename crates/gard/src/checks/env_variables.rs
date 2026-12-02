@@ -9,7 +9,7 @@
 
 use crate::checks::{build_finding, CheckModule};
 use crate::error::Result;
-use crate::types::{Finding, Platform, Severity};
+use crate::types::{Finding, Platform, Policy, Severity};
 use regex::Regex;
 use serde_json::json;
 use std::fs;
@@ -111,7 +111,7 @@ impl CheckModule for EnvVariablesCheck {
         Keep CI secrets in the CI provider's secret store, never in checked-in files."
     }
 
-    fn run(&self) -> Result<Vec<Finding>> {
+    fn run(&self, _policy: &Policy) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
         findings.extend(self.scan_environment_variables());
         findings.extend(self.scan_shell_profiles());

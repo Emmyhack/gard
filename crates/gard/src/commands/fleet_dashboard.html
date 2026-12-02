@@ -489,6 +489,7 @@ const initials = (name) => String(name).slice(0, 2).toUpperCase();
 function memberState(m) {
   if (!m.signature_valid) return { cls: "badsig", icon: "✕", label: "BAD SIG" };
   if (m.stale) return { cls: "stale", icon: "◷", label: "STALE" };
+  if (m.policy_drift) return { cls: "fail", icon: "≠", label: "POLICY DRIFT" };
   if (!m.preflight_passing) return { cls: "fail", icon: "✕", label: "FAIL" };
   return { cls: "pass", icon: "✓", label: "PASS" };
 }
@@ -650,7 +651,10 @@ function render() {
       ? "report failed signature verification — treat as untrusted"
       : m.stale
         ? "report is stale — last submit " + m.age_hours + "h ago"
-        : m.critical + " critical · " + m.high + " high blocking finding(s)";
+        : m.policy_drift
+          ? "scanned under a different policy than the fleet's" +
+            ((m.checks_silenced || []).length ? " — silenced: " + m.checks_silenced.join(", ") : "")
+          : m.critical + " critical · " + m.high + " high blocking finding(s)";
     return '<div class="event ' + (st.cls === "stale" ? "warn" : "alarm") + '">' +
       '<span class="bar"></span><div><div class="t">' + esc(m.member) +
       ' <span class="hs mono">' + esc(m.hostname) + '</span></div>' +
@@ -685,6 +689,7 @@ function render() {
     const st = memberState(m);
     if (!m.signature_valid) acts.push({ cls: "alarm", t: "Invalid signature", d: m.member + " — report failed verification" });
     if (m.stale) acts.push({ cls: "warn", t: "Report stale", d: m.member + " — last submit " + m.age_hours + "h ago" });
+    if (m.policy_drift) acts.push({ cls: "alarm", t: "Policy drift", d: m.member + " — scanned under a different policy" });
     for (const id of m.new_check_ids || []) acts.push({ cls: "alarm", t: "New finding", d: m.member + " — " + id });
     for (const id of m.resolved_check_ids || []) acts.push({ cls: "ok", t: "Resolved", d: m.member + " — " + id });
     if (st.label === "PASS" && !(m.new_check_ids || []).length) acts.push({ cls: "ok", t: "Passing", d: m.member + " — clear to sign" });

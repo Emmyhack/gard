@@ -499,6 +499,7 @@ dependencies = [
 name = "gard"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "clap",
  "colored",
@@ -511,6 +512,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "sysinfo",
  "tempfile",
  "thiserror 1.0.69",

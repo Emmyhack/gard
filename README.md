@@ -17,8 +17,8 @@ Gard was conceived from the Drift Protocol attack of April 1, 2026, a $285M expl
 - Cryptocurrency browser extensions on signing machines
 - Unsigned or recently-installed binaries in PATH
 - Solana CLI misconfiguration and unsafe keypair storage
-- Durable nonce account authority mismatches
-- Missing or disconnected hardware wallet devices
+- Durable nonce accounts whose on-chain authority differs from policy (read over RPC for each account listed in `[nonce] accounts`)
+- Missing hardware wallets, or a connected wallet of the wrong type (identified by USB vendor/product id)
 
 ## Installation
 
@@ -108,11 +108,33 @@ gard attest --ceremony prop-42 --signer alice
 ```
 
 Attestation is refused while blocking findings exist — there is no override.
-Co-signers verify each other's attestations before countersigning:
+Bind the attestation to the exact transaction by passing the message hash
+your wallet displays:
 
 ```bash
-gard verify gard-attestation-prop-42.json --ceremony prop-42
+gard attest --ceremony prop-42 --signer alice --tx <MESSAGE_HASH>
 ```
+
+Co-signers verify each other's attestations before countersigning, passing
+the hash *their own* wallet shows, so everyone proves they are signing the
+same transaction:
+
+```bash
+gard verify gard-attestation-prop-42.json --ceremony prop-42 --tx <MESSAGE_HASH>
+```
+
+Each attestation records the hash of the policy its checks ran under, the
+checks that ran, any checks silenced by policy, and active suppressions.
+`gard verify` rejects an attestation produced under a different policy than
+the verifier's own (shown by `gard config show`), so a signer cannot pass by
+silencing checks locally. Distribute one policy file to the whole team.
+
+What an attestation does and does not prove: it is signed with a key stored
+on the attested machine (`~/.gard/keys/ed25519`). It proves which Gard
+identity made the claim and that the claim was not altered afterwards. It
+cannot prove the machine is clean if malware already controls that machine,
+because such malware can read the key. Treat it as one control alongside
+hardware wallets and independent transaction review, not as a replacement.
 
 Register teammates' keys so verification also proves who signed:
 
@@ -131,7 +153,8 @@ gard fleet status --dir ~/team/gard-fleet     # anyone
 ```
 
 `fleet status` verifies every report's signature, flags stale or failing
-members, warns on suppressions expiring within 7 days, shows findings that
+members and members who scanned under a different policy than the fleet's,
+warns on suppressions expiring within 7 days, shows findings that
 are new or resolved since each member's previous submission, and exits
 non-zero unless the whole fleet is green. Set `[fleet] dir` in policy to
 drop the `--dir` flag.
@@ -212,7 +235,8 @@ Subcommands:
 - `validate`: Validate policy file
 - `list-checks`: List every check with its severity and blocking status
 - `check <NAME> [--level enforce|warn|silent]`: Show or set a check's enforcement level
-- `set <KEY> <VALUE>`: Set a policy value. Keys: `hardware_wallet.required`, `hardware_wallet.minimum_type`, `fleet.dir`, `fleet.max_age_hours`, `nonce.expected_authority`, `solana.trusted_rpc_endpoints` (comma-separated), `solana.self_hosted_rpc_required`
+- `show`: also prints the policy hash that co-signers' attestations must match
+- `set <KEY> <VALUE>`: Set a policy value. Keys: `hardware_wallet.required`, `hardware_wallet.minimum_type` (`ledger` or `trezor`), `fleet.dir`, `fleet.max_age_hours`, `nonce.expected_authority`, `nonce.accounts` (comma-separated), `solana.trusted_rpc_endpoints` (comma-separated), `solana.self_hosted_rpc_required`
 - `suppress <CHECK> --reason <TEXT> --until <DATE>`: Suppress a check until a date
 - `unsuppress <CHECK>`: Remove a suppression
 
@@ -259,7 +283,7 @@ Produce a signed machine-posture attestation bound to a ceremony. Refused
 while blocking findings exist.
 
 ```bash
-gard attest --ceremony <ID> [--signer <NAME>] [--valid-for <MINUTES>] [-o <PATH>] [--json]
+gard attest --ceremony <ID> [--tx <MESSAGE_HASH>] [--signer <NAME>] [--valid-for <MINUTES>] [-o <PATH>] [--json]
 ```
 
 Exit codes: `0` attestation written, `1` blocking findings present.
@@ -267,12 +291,17 @@ Exit codes: `0` attestation written, `1` blocking findings present.
 ### gard verify
 
 Verify a co-signer's attestation: signature, freshness, ceremony binding,
+transaction binding (with `--tx`), that the checks ran under the same
+policy (your own by default, or `--policy-hash`), that every check ran,
 posture, and (when a team roster exists) that the key belongs to a
-registered signer.
+registered signer. Hex transaction hashes compare case-insensitively;
+other encodings (base58) must match exactly.
 
 ```bash
-gard verify <FILE> [--ceremony <ID>] [--require-trusted] [--json]
+gard verify <FILE> [--ceremony <ID>] [--tx <MESSAGE_HASH>] [--policy-hash <HEX>] [--require-trusted] [--json]
 ```
+
+Attestations from Gard 0.2 carry no policy hash and are rejected.
 
 Exit codes: `0` acceptable, `1` rejected.
 
@@ -374,6 +403,8 @@ trusted_rpc_endpoints = [
 
 [nonce]
 expected_authority = "MultisigAddress..."
+# Verified on-chain before every scan; unreadable accounts block preflight
+accounts = ["NonceAccountAddress..."]
 
 [[team.signers]]
 name = "alice"
@@ -414,22 +445,41 @@ Gard stores data at `~/.gard/` by default. Override with `--data-dir <PATH>` or 
 
 ## Report Verification
 
-Reports are signed with Ed25519. Public key included in each report.
+Reports and attestations are signed with Ed25519 (scheme
+`ed25519-canonical-v2`). The signature covers a domain prefix followed by
+the document's canonical JSON — keys sorted, no whitespace — with only the
+`signature` field removed:
+
+| Document    | Prefix (including newline) | Signature field        | Public key field        |
+| ----------- | -------------------------- | ---------------------- | ----------------------- |
+| Report      | `gard-report-v2\n`         | `.metadata.signature`  | `.metadata.public_key`  |
+| Attestation | `gard-attestation-v2\n`    | `.signature`           | `.public_key`           |
 
 ### Verify Without Gard Installed
 
-Extract public key from report:
+Requires OpenSSL 3+ and jq. For a report:
 
 ```bash
-cat report.json | jq -r '.metadata.public_key' > pubkey.pem
+# Message: domain prefix + canonical JSON without the signature
+printf 'gard-report-v2\n' > msg.bin
+jq -jcS 'del(.metadata.signature)' report.json >> msg.bin
+
+# Public key: wrap the raw 32-byte key in its standard DER header
+jq -r '.metadata.public_key' report.json | cut -d' ' -f2 \
+  | sed 's/^/302a300506032b6570032100/' | xxd -r -p > pub.der
+openssl pkey -pubin -inform DER -in pub.der -out pub.pem
+
+jq -r '.metadata.signature' report.json | xxd -r -p > sig.bin
+openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in msg.bin -sigfile sig.bin
 ```
 
-Verify signature using OpenSSL:
+For an attestation, use the `gard-attestation-v2\n` prefix and the
+top-level `.signature` and `.public_key` fields. Remember that this only
+proves the document is unaltered: check the public key against your team
+roster.
 
-```bash
-cat report.json | jq -c '.metadata | del(.signature, .public_key)' | \
-  openssl dgst -sha256 -verify pubkey.pem -signature <(echo "..." | xxd -r -p)
-```
+Reports signed by Gard 0.1 and 0.2 (no `signature_scheme` field) are still
+accepted by `gard report --verify` and `gard fleet status`.
 
 ## Platform Support
 

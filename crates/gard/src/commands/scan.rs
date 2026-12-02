@@ -67,6 +67,8 @@ pub fn run_scan(policy: &Policy, skip: &HashSet<String>, only: &HashSet<String>)
     let platform = current_platform();
 
     let mut findings = Vec::new();
+    let mut checks_executed = Vec::new();
+    let mut checks_silenced = Vec::new();
     for check in registry.for_platform(platform) {
         let id = check.id().to_string();
         if skip.contains(&id) {
@@ -75,16 +77,24 @@ pub fn run_scan(policy: &Policy, skip: &HashSet<String>, only: &HashSet<String>)
         if !only.is_empty() && !only.contains(&id) {
             continue;
         }
-        if policy.checks.get(&id).map(String::as_str) == Some("silent") {
+        if config::effective_level(policy, &id) == "silent" {
+            checks_silenced.push(id);
             continue;
         }
-        match check.run() {
-            Ok(check_findings) => findings.extend(check_findings),
+        match check.run(policy) {
+            Ok(check_findings) => {
+                findings.extend(check_findings);
+                checks_executed.push(id);
+            },
             Err(e) => {
+                // A check that errored did not run; it is left out of
+                // checks_executed so verifiers can see the gap
                 tracing::warn!(check_id = %id, error = %e, "Check failed");
             },
         }
     }
+    checks_executed.sort();
+    checks_silenced.sort();
 
     apply_policy(&mut findings, policy);
     // Most severe first
@@ -97,6 +107,9 @@ pub fn run_scan(policy: &Policy, skip: &HashSet<String>, only: &HashSet<String>)
     let summary = ReportSummary::from_findings(&findings);
     let mut metadata = build_metadata(start.elapsed().as_millis() as u64);
     metadata.active_suppressions = active_suppressions(policy);
+    metadata.policy_hash = Some(config::policy_hash(policy));
+    metadata.checks_executed = checks_executed;
+    metadata.checks_silenced = checks_silenced;
 
     Ok(Report {
         metadata,
@@ -130,7 +143,7 @@ fn apply_policy(findings: &mut Vec<Finding>, policy: &Policy) {
     findings.retain(|f| !suppressed.contains(f.check_id.as_str()));
 
     for finding in findings.iter_mut() {
-        if policy.checks.get(&finding.check_id).map(String::as_str) == Some("warn") {
+        if config::effective_level(policy, &finding.check_id) == "warn" {
             finding.blocking = false;
         }
     }
@@ -149,6 +162,10 @@ fn build_metadata(scan_duration_ms: u64) -> ReportMetadata {
         platform_version: sysinfo::System::os_version().unwrap_or_else(|| "unknown".to_string()),
         scan_duration_ms,
         active_suppressions: Vec::new(),
+        policy_hash: None,
+        checks_executed: Vec::new(),
+        checks_silenced: Vec::new(),
+        signature_scheme: None,
         signed: false,
         signature: None,
         public_key: None,
